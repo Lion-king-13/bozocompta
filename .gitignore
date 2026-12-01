@@ -1,10 +1,32 @@
-.env
+# Dépendances
+node_modules/
 .venv/
 venv/
+
+# Python
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-node_modules/
+
+# Builds et rapports
 dist/
+coverage/
+frontend/test-results/
+frontend/playwright-report/
+*.tsbuildinfo
+
+# Variables d'environnement locales (ne jamais versionner de secrets)
+.env
+.env.local
+.env.*.local
+
+# Éditeurs / OS
 .DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
+
+# Worktrees temporaires des agents
+.claude/worktrees/
