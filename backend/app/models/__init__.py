@@ -1,35 +1,66 @@
-from app.models.ai import AIInsight, AIUsage, InsightKind
-from app.models.base import Base
+from app.models.ai import AiFeature, AIInsight, AIUsage, InsightType
+from app.models.base import Base, new_id
 from app.models.finance import (
     Allocation,
-    Category,
+    Budget,
+    Document,
+    ImportBatch,
     Invoice,
+    InvoiceDraft,
     InvoiceLine,
     InvoiceStatus,
     Reconciliation,
     ReconciliationStatus,
+    Subscription,
     Transaction,
 )
-from app.models.structure import Card, CostCenter, Entity, Membership, Organization, Plan, User
+from app.models.privacy import DataExport, DeletionRequest
+from app.models.structure import (
+    AuthSession,
+    BankAccount,
+    Card,
+    Category,
+    CostCenter,
+    Entity,
+    Organization,
+    PlanId,
+    Role,
+    Supplier,
+    User,
+    UserEntity,
+)
 
 __all__ = [
     "AIInsight",
     "AIUsage",
+    "AiFeature",
     "Allocation",
+    "AuthSession",
+    "BankAccount",
     "Base",
+    "Budget",
     "Card",
     "Category",
     "CostCenter",
+    "DataExport",
+    "DeletionRequest",
+    "Document",
     "Entity",
-    "InsightKind",
+    "ImportBatch",
+    "InsightType",
     "Invoice",
+    "InvoiceDraft",
     "InvoiceLine",
     "InvoiceStatus",
-    "Membership",
     "Organization",
-    "Plan",
+    "PlanId",
     "Reconciliation",
     "ReconciliationStatus",
+    "Role",
+    "Subscription",
+    "Supplier",
     "Transaction",
     "User",
+    "UserEntity",
+    "new_id",
 ]
