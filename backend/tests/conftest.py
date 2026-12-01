@@ -1,7 +1,8 @@
 import os
 
-# Avant tout import de l'app : IA simulée, base de test (SQLite en mémoire par défaut, Postgres si fourni)
+# Avant tout import de l'app : IA simulée, horloge de démo, base de test (SQLite en mémoire, Postgres si fourni)
 os.environ["AI_MODE"] = "mock"
+os.environ["DEMO_TODAY"] = "2026-11-20"
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite://")
 
 from pathlib import Path  # noqa: E402
@@ -18,7 +19,19 @@ from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.seed import seed_demo  # noqa: E402
 
-SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLES = ROOT / "samples"
+FRONT_DEMO = ROOT.parent / "frontend" / "public" / "demo"
+API = "/api/v1"
+
+EMAILS = {
+    "alice": "alice.admin@cashlens-demo.test",
+    "bruno": "bruno.comptable@cashlens-demo.test",
+    "chloe": "chloe.manager@cashlens-demo.test",
+    "david": "david.manager@cashlens-demo.test",
+    "emma": "emma.collab@cashlens-demo.test",
+    "farid": "farid.collab@cashlens-demo.test",
+}
 
 
 @pytest.fixture
@@ -47,7 +60,9 @@ def db(SessionTest):
 
 
 @pytest.fixture
-def client(SessionTest):
+def client(SessionTest, db):
+    seed_demo(db)
+
     def _get_db():
         session = SessionTest()
         try:
@@ -62,16 +77,6 @@ def client(SessionTest):
 
 
 @pytest.fixture
-def demo(db):
-    return seed_demo(db)
-
-
-@pytest.fixture
-def alice(demo):
-    return {"X-User-Id": str(demo["users"]["Alice Martin"])}
-
-
-@pytest.fixture
 def settings():
     s = get_settings()
     saved = s.model_dump()
@@ -80,14 +85,43 @@ def settings():
         setattr(s, k, v)
 
 
+class Api:
+    """Petit client authentifié : `api.get("/invoices")` → JSON (échoue si le statut n'est pas celui attendu)."""
+
+    def __init__(self, client: TestClient, token: str):
+        self.client = client
+        self.headers = {"Authorization": f"Bearer {token}"}
+
+    def request(self, method: str, path: str, expected: int = 200, headers: dict | None = None, **kwargs):
+        r = self.client.request(method, API + path, headers={**self.headers, **(headers or {})}, **kwargs)
+        assert r.status_code == expected, f"{method} {path} → {r.status_code} {r.text}"
+        return r.json() if r.content else None
+
+    def get(self, path: str, expected: int = 200, **kw):
+        return self.request("GET", path, expected, **kw)
+
+    def post(self, path: str, expected: int = 200, **kw):
+        return self.request("POST", path, expected, **kw)
+
+    def put(self, path: str, expected: int = 200, **kw):
+        return self.request("PUT", path, expected, **kw)
+
+    def patch(self, path: str, expected: int = 200, **kw):
+        return self.request("PATCH", path, expected, **kw)
+
+    def delete(self, path: str, expected: int = 204, **kw):
+        return self.request("DELETE", path, expected, **kw)
+
+
+@pytest.fixture
+def login(client):
+    def _login(who: str) -> Api:
+        r = client.post(f"{API}/auth/login", json={"email": EMAILS[who], "password": "demo"})
+        assert r.status_code == 200, r.text
+        return Api(client, r.json()["token"])
+
+    return _login
+
+
 def pdf(name: str) -> bytes:
     return (SAMPLES / "factures" / name).read_bytes()
-
-
-def upload(client, headers, entity_id, name, extra_headers=None):
-    return client.post(
-        "/api/invoices/upload",
-        headers={**headers, **(extra_headers or {})},
-        data={"entity_id": str(entity_id)},
-        files={"file": (name, pdf(name), "application/pdf")},
-    )

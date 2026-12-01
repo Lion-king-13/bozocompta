@@ -51,7 +51,7 @@ def test_json_entoure_de_balises_accepte(live_client, monkeypatch):
         (lambda *a, **k: (_ for _ in ()).throw(httpx.ReadTimeout("t")), "AI_UNAVAILABLE"),
         (lambda *a, **k: fake_response(status=402), "AI_UNAVAILABLE"),
         (lambda *a, **k: fake_response(status=500), "AI_UNAVAILABLE"),
-        (lambda *a, **k: fake_response(content="pas du json"), "AI_INVALID_RESPONSE"),
+        (lambda *a, **k: fake_response(content="pas du json"), "AI_UNAVAILABLE"),
     ],
 )
 def test_erreurs_converties(live_client, monkeypatch, behaviour, code):
