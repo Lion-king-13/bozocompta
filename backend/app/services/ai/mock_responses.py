@@ -9,14 +9,18 @@ import re
 
 _CATEGORY_KEYWORDS = {
     "Matériel informatique": ("ordinateur", "portable", "écran", "clavier", "serveur", "matériel"),
-    "Logiciels & abonnements": ("abonnement", "licence", "cloud", "stockage", "saas", "visio", "logiciel"),
-    "Déplacements": ("train", "hôtel", "vol", "taxi", "billet"),
-    "Repas & réceptions": ("restaurant", "repas", "traiteur"),
-    "Fournitures de bureau": ("papier", "fournitures", "stylo", "cartouche"),
+    "Logiciels & cloud": ("abonnement", "licence", "cloud", "stockage", "saas", "visio", "logiciel", "hébergement"),
+    "Déplacements & repas": ("train", "hôtel", "hotel", "vol", "taxi", "billet", "restaurant", "repas", "nuitée"),
+    "Fournitures": ("papier", "fournitures", "stylo", "cartouche", "classeur", "ramette"),
+    "Télécom": ("forfait", "mobile", "fibre", "téléphon"),
+    "Honoraires": ("conseil", "honoraires", "juridique"),
+    "Logistique": ("livraison", "transport"),
+    "Marketing": ("visuel", "campagne", "publicité", "marketing"),
 }
 
 _FUNCTION_KEYWORDS = {
     "visioconférence": ("visio", "meet", "talk", "zoom", "réunion", "conference"),
+    "visualisation de données": ("dataviz", "chart", "visualisation", "dashboard", "tableau de bord"),
     "stockage en ligne": ("stockage", "cloud", "drive", "box"),
 }
 
@@ -46,6 +50,13 @@ def invoice_extraction(user: str) -> dict:
         }
         for m in re.finditer(r"^-\s*(.+?)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*\|\s*([\d.,]+)\s*%", doc, re.M)
     ]
+    # Second gabarit (facture de démo du frontend) : « Libellé ...... 45,00 EUR HT » et « TVA 21 % ...... 9,45 EUR »
+    vat_rate = _num(_find(r"^TVA\s*([\d.,]+)\s*%", doc))
+    if not lines:
+        lines = [
+            {"description": m.group(1).strip(), "quantity": None, "unit_price": None, "amount": _num(m.group(2)), "tax_rate": vat_rate}
+            for m in re.finditer(r"^(?!Total)(.+?)\s*\.{3,}\s*([\d.,]+)\s*EUR HT", doc, re.M)
+        ]
     lowered = doc.lower()
     category = None
     for name, words in _CATEGORY_KEYWORDS.items():
@@ -54,16 +65,18 @@ def invoice_extraction(user: str) -> dict:
             break
 
     supplier = _find(r"Fournisseur\s*:\s*(.+)", doc)
-    total = _num(_find(r"Total TTC\s*:\s*([\d.,]+)", doc))
+    if supplier:
+        supplier = re.sub(r"\s*\(fictif\)\s*$", "", supplier, flags=re.I)
+    total = _num(_find(r"Total TTC[\s.:]*([\d.,]+)", doc))
     return {
         "supplier_name": supplier,
-        "invoice_number": _find(r"N° facture\s*:\s*(\S+)", doc),
+        "invoice_number": _find(r"N(?:°|o|um[ée]ro)\s*(?:de\s+)?(?:facture)?\s*:\s*(\S+)", doc),
         "invoice_date": _find(r"^Date\s*:\s*(\d{4}-\d{2}-\d{2})", doc),
-        "due_date": _find(r"Échéance\s*:\s*(\d{4}-\d{2}-\d{2})", doc),
+        "due_date": _find(r"[ÉE]ch[ée]ance\s*:\s*(\d{4}-\d{2}-\d{2})", doc),
         "currency": _find(r"Devise\s*:\s*([A-Z]{3})", doc) or "EUR",
         "lines": lines,
-        "total_excl_tax": _num(_find(r"Total HT\s*:\s*([\d.,]+)", doc)),
-        "total_tax": _num(_find(r"Montant TVA\s*:\s*([\d.,]+)", doc)),
+        "total_excl_tax": _num(_find(r"Total HT[\s.:]*([\d.,]+)", doc)),
+        "total_tax": _num(_find(r"Montant TVA\s*:\s*([\d.,]+)", doc) or _find(r"^TVA\s*[\d.,]+\s*%[\s.:]*([\d.,]+)", doc)),
         "total_incl_tax": total,
         "category": category,
         "confidence": 0.92 if supplier and total else 0.4,

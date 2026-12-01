@@ -23,7 +23,7 @@ from app.services.ai.client import (
     ai_unavailable,
     get_ai_client,
 )
-from app.services.ai.usage import ensure_quota, get_quota_state, quota_exceeded_error
+from app.services.ai.usage import ensure_quota, indicative_cost_cents, quota_exceeded_error
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -48,16 +48,16 @@ def _record(
         feature=feature,
         mode=info.mode if info else settings.ai_mode,
         model=info.model if info else settings.openrouter_model,
-        prompt_tokens=prompt,
-        completion_tokens=completion,
-        total_tokens=prompt + completion,
+        input_tokens=prompt,
+        output_tokens=completion,
         cost_usd=info.cost_usd if info else 0,
+        cost_cents=indicative_cost_cents(prompt + completion) if status == "success" else 0,
         latency_ms=info.latency_ms if info else 0,
         status=status,
         error_code=error_code,
     )
     db.add(row)
-    db.commit()  # on garde la trace même si la requête échoue ensuite
+    db.commit()  # on garde la trace même si la requête échoue ensuite (seuls les succès comptent dans le quota)
     return row
 
 
@@ -67,11 +67,11 @@ def _simulate(db: Session, ctx: RequestContext, feature: str, kind: str) -> None
     elif kind == "ai_invalid_json":
         err = ai_invalid_response("erreur simulée : JSON non conforme")
     elif kind == "ai_quota":
-        err = quota_exceeded_error(get_quota_state(db, ctx.organization_id, ctx.plan))
+        err = quota_exceeded_error()
     else:
         return
     _record(db, ctx, feature, None, "simulated_error", err.code)
-    err.details = {**err.details, "simulated": True}
+    err.details = [*err.details, {"field": "simulation", "message": f"Erreur simulée ({kind})."}]
     raise err
 
 

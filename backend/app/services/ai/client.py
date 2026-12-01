@@ -51,17 +51,19 @@ def ai_unavailable(reason: str, usage: AIUsageInfo | None = None) -> AIServiceEr
         "Le service d'IA ne répond pas pour le moment. Réessayez dans quelques instants ; vous pouvez aussi saisir la facture manuellement.",
         503,
         usage,
-        {"reason": reason},
+        [{"field": "ai", "message": reason}],
     )
 
 
 def ai_invalid_response(reason: str, usage: AIUsageInfo | None = None) -> AIServiceError:
+    # Même code que l'indisponibilité pour le frontend (il ne connaît que AI_UNAVAILABLE) ;
+    # la raison précise reste dans le message et dans le journal ai_usage.
     return AIServiceError(
-        "AI_INVALID_RESPONSE",
+        "AI_UNAVAILABLE",
         "L'IA a renvoyé une réponse inexploitable. Rien n'a été enregistré ; réessayez ou saisissez les données.",
-        502,
+        503,
         usage,
-        {"reason": reason},
+        [{"field": "ai", "message": reason}],
     )
 
 

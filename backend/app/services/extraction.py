@@ -1,13 +1,15 @@
-"""Import d'une facture PDF : texte → IA → vérifications serveur → enregistrement (statut « à valider »).
+"""Import d'une facture PDF : texte → IA → contrôles serveur → BROUILLON à relire (InvoiceDraft).
 
 Principe clé du projet : l'IA PROPOSE, le serveur VÉRIFIE et CALCULE, l'humain VALIDE.
+Rien n'est une facture tant que l'utilisateur n'a pas relu et confirmé le brouillon
+(POST /invoice-drafts/{id}/confirm).
 """
 
 import hashlib
 import io
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field
@@ -16,10 +18,11 @@ from pypdf.errors import PdfReadError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.config import get_settings
-from app.core.errors import AppError
+from app.core.errors import conflict, invalid_file
 from app.deps import RequestContext
-from app.models import Category, Entity, Invoice, InvoiceLine, InvoiceStatus
+from app.models import Category, Document, Invoice, InvoiceDraft, Supplier
 from app.services.ai.gateway import run_ai
 from app.services.ai.prompts import EXTRACTION_SYSTEM, extraction_user_prompt
 
@@ -101,7 +104,7 @@ def check_invoice(data: ExtractedInvoice | dict, allowed_categories: list[str], 
     """Contrôles déterministes appliqués à la proposition de l'IA (ou aux corrections de l'utilisateur)."""
     if isinstance(data, dict):
         data = ExtractedInvoice.model_validate({"confidence": 1, "category": None, **data})
-    today = today or date.today()
+    today = today or clock.today()
     warnings: list[dict] = []
 
     def warn(code: str, message: str):
@@ -177,83 +180,97 @@ def check_invoice(data: ExtractedInvoice | dict, allowed_categories: list[str], 
     )
 
 
-def apply_checked(invoice: Invoice, checked: CheckedInvoice, category_ids: dict[str, object]) -> None:
-    invoice.supplier_name = checked.supplier_name
-    invoice.invoice_number = checked.invoice_number
-    invoice.invoice_date = checked.invoice_date
-    invoice.due_date = checked.due_date
-    invoice.currency = checked.currency
-    invoice.total_excl_tax = checked.total_excl_tax
-    invoice.total_tax = checked.total_tax
-    invoice.total_incl_tax = checked.total_incl_tax
-    invoice.category_id = category_ids.get(checked.category_name) if checked.category_name else None
-    invoice.lines = [
-        InvoiceLine(
-            position=i,
-            description=ln.description,
-            quantity=ln.quantity,
-            unit_price=ln.unit_price,
-            amount=ln.amount,
-            tax_rate=ln.tax_rate,
-        )
-        for i, ln in enumerate(checked.lines)
-    ]
-
-
 # ---------- Lecture du PDF ----------
+
+
+def check_pdf_file(file_name: str, content: bytes) -> None:
+    """Contrôles du fichier (mêmes règles que le frontend : PDF, non vide, ≤ 5 Mo)."""
+    problems = []
+    if not file_name.lower().endswith(".pdf"):
+        problems.append({"field": "file", "message": "Le fichier doit être un PDF (.pdf)."})
+    if not content:
+        problems.append({"field": "file", "message": "Le fichier est vide."})
+    elif not content.startswith(b"%PDF"):
+        problems.append({"field": "file", "message": "Le contenu n'est pas celui d'un PDF."})
+    if len(content) > get_settings().max_pdf_bytes:
+        problems.append({"field": "file", "message": "Le fichier dépasse 5 Mo."})
+    if problems:
+        raise invalid_file(problems)
 
 
 def pdf_to_text(content: bytes) -> str:
     try:
         reader = PdfReader(io.BytesIO(content))
         text = "\n".join((page.extract_text() or "") for page in reader.pages)
-    except (PdfReadError, ValueError, KeyError) as exc:
-        raise AppError("INVALID_FILE", "Ce fichier n'est pas un PDF lisible.", 422) from exc
+    except (PdfReadError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        # pypdf lève des erreurs variées sur un fichier corrompu
+        raise invalid_file([{"field": "file", "message": "Ce fichier n'est pas un PDF lisible."}]) from exc
     if len(text.strip()) < 20:
-        raise AppError(
-            "INVALID_FILE",
-            "Aucun texte trouvé dans ce PDF (document scanné ?). L'OCR n'est pas inclus dans le MVP.",
-            422,
+        raise invalid_file(
+            [{"field": "file", "message": "Aucun texte trouvé dans ce PDF (document scanné ?). L'OCR n'est pas inclus."}]
         )
     return text
 
 
-def org_categories(db: Session, organization_id) -> dict[str, object]:
-    rows = db.execute(select(Category.name, Category.id).where(Category.organization_id == organization_id)).all()
-    return {name: cid for name, cid in rows}
+# ---------- Brouillon renvoyé au frontend ----------
 
 
-# ---------- Cas d'usage complet ----------
+def to_cents(value: Decimal | None) -> int | None:
+    return None if value is None else int((value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
-def import_invoice_pdf(
-    db: Session,
-    ctx: RequestContext,
-    *,
-    entity_id,
-    file_name: str,
-    content: bytes,
-    simulate: str | None = None,
-) -> Invoice:
-    settings = get_settings()
-    if len(content) > settings.max_upload_mb * 1024 * 1024:
-        raise AppError("INVALID_FILE", f"Fichier trop lourd (max {settings.max_upload_mb} Mo).", 413)
-    if not content.startswith(b"%PDF"):
-        raise AppError("INVALID_FILE", "Seuls les fichiers PDF sont acceptés.", 415)
+_LEGAL_FORMS = r"\b(sa|srl|sprl|sas|sarl|bv|nv|gmbh|ltd|inc|sasu|eurl)\b"
 
-    entity = db.get(Entity, entity_id)
-    if entity is None or entity.organization_id != ctx.organization_id:
-        raise AppError("NOT_FOUND", "Entité introuvable.", 404)
 
-    sha = hashlib.sha256(content).hexdigest()
-    existing = db.scalar(select(Invoice).where(Invoice.organization_id == ctx.organization_id, Invoice.file_sha256 == sha))
-    if existing:
-        # Évite de repayer l'IA pour un fichier déjà importé
-        raise AppError("DUPLICATE_FILE", "Ce fichier a déjà été importé.", 409, {"invoice_id": str(existing.id)})
+def normalize_name(name: str | None) -> str:
+    import unicodedata
 
+    if not name:
+        return ""
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    name = re.sub(_LEGAL_FORMS, " ", name)
+    name = re.sub(r"[^a-z0-9]+", " ", name)
+    return " ".join(name.split())
+
+
+def find_or_create_supplier(db: Session, organization_id: str, name: str | None, category: str | None) -> Supplier | None:
+    """Fournisseur connu au nom proche ; sinon il est créé (le formulaire du frontend exige un fournisseur
+    existant). L'utilisateur peut en choisir un autre avant de confirmer."""
+    if not name:
+        return None
+    wanted = normalize_name(name)
+    for supplier in db.scalars(select(Supplier).where(Supplier.organization_id == organization_id)):
+        if normalize_name(supplier.name) == wanted:
+            return supplier
+    supplier = Supplier(organization_id=organization_id, name=name, country="OTHER", vat_number=None, category=category or "")
+    db.add(supplier)
+    db.flush()
+    return supplier
+
+
+def _field(value, provenance: str, confidence_bp: int | None) -> dict:
+    return {"value": value, "provenance": provenance, "confidence_bp": confidence_bp if value is not None else None}
+
+
+def import_invoice_pdf(db: Session, ctx: RequestContext, *, file_name: str, content: bytes, simulate: str | None = None) -> InvoiceDraft:
+    check_pdf_file(file_name, content)
+    sha256 = hashlib.sha256(content).hexdigest()
+    # Coût IA : un PDF déjà enregistré comme facture n'est pas renvoyé au modèle.
+    already = db.scalar(
+        select(Invoice.number)
+        .join(Document, Invoice.document_id == Document.id)
+        .where(Invoice.organization_id == ctx.organization_id, Document.sha256 == sha256, Invoice.status != "cancelled")
+        .limit(1)
+    )
+    if already:
+        raise conflict(
+            f"Ce fichier a déjà été importé (facture {already}).",
+            [{"field": "file", "message": "Fichier déjà importé : l'IA n'a pas été rappelée."}],
+        )
     text = pdf_to_text(content)
-    categories = org_categories(db, ctx.organization_id)
+    categories ={c.name: c.id for c in db.scalars(select(Category).where(Category.organization_id == ctx.organization_id))}
 
+    settings = get_settings()
     extracted, usage = run_ai(
         db,
         ctx,
@@ -265,56 +282,48 @@ def import_invoice_pdf(
         simulate=simulate,
     )
     checked = check_invoice(extracted, list(categories))
+    confidence = round(extracted.confidence * 10_000)
+    supplier = find_or_create_supplier(db, ctx.organization_id, checked.supplier_name, checked.category_name)
 
-    invoice = Invoice(
+    document = Document(
         organization_id=ctx.organization_id,
-        entity_id=entity.id,
-        uploaded_by_id=ctx.user_id,
-        status=InvoiceStatus.PENDING_REVIEW,
         file_name=file_name[:255],
-        file_sha256=sha,
-        source_text=text,
-        ai_raw=extracted.model_dump(),
-        ai_model=usage.model,
-        ai_confidence=extracted.confidence,
-        ai_warnings=checked.warnings,
+        size_bytes=len(content),
+        sha256=sha256,
+        content=content,
+        uploaded_at=clock.now(),
+        uploaded_by_user_id=ctx.user_id,
     )
-    apply_checked(invoice, checked, categories)
-    db.add(invoice)
+    db.add(document)
     db.flush()
 
-    from app.services.matching import suggest_for_invoice
-
-    suggest_for_invoice(db, invoice)
-    db.commit()
-    db.refresh(invoice)
-    return invoice
-
-
-def validate_invoice(db: Session, ctx: RequestContext, invoice: Invoice, corrected: dict | None) -> Invoice:
-    """Contrôle humain : l'utilisateur confirme (et corrige éventuellement) la proposition de l'IA."""
-    if invoice.status == InvoiceStatus.VALIDATED:
-        raise AppError("CONFLICT", "Cette facture est déjà validée.", 409)
-    categories = org_categories(db, ctx.organization_id)
-    if corrected:
-        checked = check_invoice(corrected, list(categories))
-        blocking = [w for w in checked.warnings if w["code"] in ("total_missing", "total_not_positive")]
-        if blocking:
-            raise AppError("VALIDATION_ERROR", blocking[0]["message"], 422, {"warnings": checked.warnings})
-        apply_checked(invoice, checked, categories)
-        invoice.ai_warnings = checked.warnings
-    elif invoice.total_incl_tax is None:
-        raise AppError("VALIDATION_ERROR", "Total TTC manquant : corrigez la facture avant de la valider.", 422)
-
-    invoice.status = InvoiceStatus.VALIDATED
-    invoice.validated_by_id = ctx.user_id
-    invoice.validated_at = datetime.now(UTC)
-    invoice.source_text = None  # minimisation des données : le texte brut n'est plus utile
+    draft = InvoiceDraft(organization_id=ctx.organization_id, user_id=ctx.user_id, document_id=document.id, payload={})
+    db.add(draft)
     db.flush()
-
-    from app.services.matching import suggest_for_invoice
-
-    suggest_for_invoice(db, invoice)
+    draft.payload = {
+        "id": draft.id,
+        "file_name": file_name,
+        "supplier_name": _field(checked.supplier_name, "ai_extracted", confidence),
+        "supplier_id": _field(supplier.id if supplier else None, "ai_suggested", confidence),
+        "number": _field(checked.invoice_number, "ai_extracted", confidence),
+        "issue_date": _field(checked.invoice_date.isoformat() if checked.invoice_date else None, "ai_extracted", confidence),
+        "due_date": _field(checked.due_date.isoformat() if checked.due_date else None, "ai_extracted", confidence),
+        "total_excl_vat_cents": _field(to_cents(checked.total_excl_tax), "ai_extracted", confidence),
+        "vat_cents": _field(to_cents(checked.total_tax), "ai_extracted", confidence),
+        "total_incl_vat_cents": _field(to_cents(checked.total_incl_tax), "ai_extracted", confidence),
+        "category_id": _field(categories.get(checked.category_name) if checked.category_name else None, "ai_suggested", confidence),
+        "lines": [
+            {
+                "description": _field(ln.description, "ai_extracted", confidence),
+                "total_excl_vat_cents": _field(to_cents(ln.amount), "ai_extracted", confidence),
+            }
+            for ln in checked.lines
+        ],
+        "tokens_used": usage.input_tokens + usage.output_tokens,
+        "simulated": usage.mode != "live",
+    }
+    draft.ai_model = usage.model
+    draft.ai_warnings = checked.warnings
     db.commit()
-    db.refresh(invoice)
-    return invoice
+    db.refresh(draft)
+    return draft
