@@ -1,10 +1,9 @@
-# CashLens — Backend (partie A : Finances & IA)
+# CashLens — Backend (FastAPI + PostgreSQL + OpenRouter)
 
-API FastAPI + PostgreSQL + OpenRouter. Elle transforme une facture PDF ou un relevé CSV **fictifs** en données
-vérifiées : extraction IA, contrôles serveur, validation humaine, rapprochement, répartition et conseils IA.
+API qui sert le frontend Vue en mode `http`. Elle respecte **le contrat du frontend** :
+[`docs/partie-b/CONTRATS_API.md`](../docs/partie-b/CONTRATS_API.md) et les types de `frontend/src/domain/`.
 
-> L'IA propose, le serveur vérifie et calcule, l'humain valide.
-> Détails : [docs/IA.md](docs/IA.md)
+> L'IA propose, le serveur vérifie et calcule, l'humain valide. Détails : [docs/IA.md](docs/IA.md)
 
 ## Démarrage rapide (local)
 
@@ -12,72 +11,98 @@ vérifiées : extraction IA, contrôles serveur, validation humaine, rapprocheme
 cd backend
 python -m venv .venv && source .venv/bin/activate      # Windows : .venv\Scripts\activate
 pip install -r requirements-dev.txt
-cp .env.example .env                                     # AI_MODE=mock par défaut : aucun crédit consommé
+cp .env.example .env                                     # AI_MODE=mock : aucun crédit consommé
 
 docker compose up -d db                                  # PostgreSQL local
 alembic upgrade head                                     # crée les tables
-python -m scripts.seed_demo                              # données fictives, affiche les X-User-Id
-uvicorn app.main:app --reload
+python -m scripts.seed_demo                              # jeu de démo (le même que le frontend)
+uvicorn app.main:app --reload                            # http://localhost:8000/docs
 ```
 
-Documentation interactive : http://localhost:8000/docs. Ajoutez l'en-tête `X-User-Id` (affiché par le seed) à
-chaque requête.
-
-## Scénario de démo (curl)
+Puis le frontend branché sur cette API :
 
 ```bash
-U=<X-User-Id d'Alice>; BE=<id entité BE>
-curl -H "X-User-Id: $U" -F entity_id=$BE -F file=@samples/factures/technova_2026-11-03.pdf localhost:8000/api/invoices/upload
-curl -H "X-User-Id: $U" -F file=@samples/transactions_demo.csv localhost:8000/api/transactions/import
-curl -H "X-User-Id: $U" localhost:8000/api/reconciliations                  # suggestions à confirmer
-curl -X POST -H "X-User-Id: $U" localhost:8000/api/ai/insights/generate     # conseils IA
-curl -H "X-User-Id: $U" localhost:8000/api/ai/usage                         # tokens, coût, quota
+cd frontend
+# .env.local :  VITE_API_MODE=http   et   VITE_API_BASE_URL=http://localhost:8000/api/v1
+npm run dev
 ```
 
-Les PDF de `samples/factures` sont générés par `python -m scripts.make_demo_pdfs` : doublon TechNova,
-hausse de prix CloudBox (+15 %), deux outils de visio redondants, facture d'hôtel pour l'entité FR.
+Comptes de démo (mot de passe `DEMO_PASSWORD`, `demo` par défaut) :
+
+| Rôle | E-mail |
+|---|---|
+| admin | alice.admin@cashlens-demo.test |
+| finance | bruno.comptable@cashlens-demo.test |
+| manager (Belgique) | chloe.manager@cashlens-demo.test |
+| manager (France) | david.manager@cashlens-demo.test |
+| member (2 entités) | emma.collab@cashlens-demo.test |
+| member (France) | farid.collab@cashlens-demo.test |
+
+Le seed reprend **exactement** le jeu du frontend (`frontend/src/mocks/dataset`), avec les mêmes identifiants
+(`inv-001`, `tx-be-101`, `ent-be`…) : le mode `http` affiche les mêmes chiffres que le mode `mock`, dont
+l'exemple obligatoire (3 000 € payés par Alice avec la carte belge, 60 % Belgique / 40 % Projet France).
+
+## Conventions (contrat frontend)
+
+- Préfixe `/api/v1`, JSON en **camelCase**.
+- Montants en **centimes entiers** (`amountCents: 300000` = 3 000,00 €), pourcentages et taux en **points de base**
+  (`percentBp: 6000` = 60 %). Le serveur recalcule tout montant dérivé (totaux de facture, allocations au plus grand reste).
+- Authentification : `POST /auth/login` → `{ token, user, expiresAt }`, puis `Authorization: Bearer <token>`.
+- Erreurs : `{"error": {"code", "message", "details": [{"field", "message"}]}}` avec les codes
+  `INVALID_FILE`, `AI_UNAVAILABLE`, `AI_QUOTA_EXCEEDED`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`,
+  `VALIDATION_ERROR`, `SERVER_ERROR`.
+- Droits : même matrice rôles → permissions que `frontend/src/domain/permissions.ts`, appliquée côté serveur
+  (403). Une ressource d'une autre organisation ou hors du périmètre de l'utilisateur répond 404.
+- Horloge : `DEMO_TODAY` fige « aujourd'hui » comme le frontend (2026-11-20) ; vide = vraie date.
 
 ## Routes
 
-| Méthode | Route | Rôle |
+Toutes sous `/api/v1` (documentation interactive : `/docs`).
+
+| Domaine | Routes |
+|---|---|
+| Auth | `POST /auth/login`, `POST /auth/signup`, `GET /auth/session`, `POST /auth/logout` |
+| Organisation | `GET /organization`, `GET /entities`, `GET /users`, `GET /users/{id}`, `GET /suppliers` |
+| Référentiels | `GET/POST /categories`, `PUT/DELETE /categories/{id}`, `GET/POST /cost-centers`, `PUT /cost-centers/{id}`, `GET/POST /cards`, `GET/PUT /cards/{id}` |
+| Factures | `GET/POST /invoices`, `GET/PUT /invoices/{id}`, `POST /invoices/{id}/reject`, `POST /invoices/{id}/validate`, `GET /invoices/{id}/document`, `POST /invoices/import-pdf`, `POST /invoice-drafts/{id}/confirm` |
+| Transactions | `GET /transactions`, `GET/PATCH /transactions/{id}`, `GET /transactions/missing-receipts`, `GET /bank-accounts`, `GET /import-batches`, `POST /transactions/import-csv`, `POST /transactions/import-csv/preview` |
+| Allocations | `GET /allocations`, `PUT /transactions/{id}/allocations` |
+| Rapprochements | `GET/POST /reconciliations`, `POST /reconciliations/suggest`, `POST /reconciliations/{id}/confirm`, `POST /reconciliations/{id}/reject` |
+| Budgets | `GET/POST /budgets`, `GET/PUT/DELETE /budgets/{id}`, `GET /subscriptions`, `GET /due-items` |
+| IA | `GET /ai/insights`, `POST /ai/insights/analyze`, `POST /ai/insights/{id}/dismiss`, `POST /ai/insights/{id}/resolve`, `GET /ai/usage/summary`, `GET /ai/usage` |
+| Tableau de bord | `GET /dashboard/summary` |
+| RGPD | `POST /privacy/export`, `GET/POST /privacy/deletion-requests` |
+| Système | `GET /health` (hors préfixe, healthcheck Coolify) |
+
+Choix faits là où le contrat laissait de la place :
+
+- **Import PDF** : un fournisseur lu dans le PDF et inconnu est créé (le formulaire du frontend exige un
+  fournisseur existant) ; l'utilisateur peut en choisir un autre avant de confirmer. Le PDF est conservé et servi
+  par `GET /invoices/{id}/document` (authentifié). Les factures du jeu de démo n'ont pas de PDF réel.
+- **Suggestions de rapprochement** : règle déterministe identique au frontend (montant, date, fournisseur), sans
+  appel au modèle donc sans consommation de quota.
+- **Inscription** : le compte rejoint l'organisation de démo (`SIGNUP_ORGANIZATION_ID`) avec le rôle `member`,
+  comme dans le frontend ; mot de passe de `PASSWORD_MIN_LENGTH` (8) caractères minimum.
+- **Suppression de compte** : pseudonymisation + désactivation (aucune référence orpheline) ; les sessions sont fermées.
+
+## Erreurs IA simulables (démo)
+
+En-tête `X-Simulate-Error` sur l'import PDF et l'analyse IA (désactivable : `ERROR_SIMULATION_ENABLED=false`) :
+
+| Valeur | HTTP | Code |
 |---|---|---|
-| POST | `/api/invoices/upload` | Import PDF → extraction IA → statut `pending_review` |
-| GET | `/api/invoices`, `/api/invoices/{id}` | Liste / détail (avec avertissements et modèle IA) |
-| POST | `/api/invoices/{id}/validate` | Contrôle humain, corrections facultatives (totaux recalculés) |
-| POST | `/api/invoices/{id}/reject` | Rejet |
-| DELETE | `/api/invoices/{id}` | Suppression définitive (RGPD) |
-| GET/PUT | `/api/invoices/{id}/allocations` | Répartition analytique (somme = 100 %) |
-| POST | `/api/transactions/import` | Import CSV (anti-doublon) + suggestions de rapprochement |
-| GET | `/api/transactions` | Filtres entité, carte, période |
-| GET | `/api/reconciliations` | Suggestions (par défaut `suggested`) |
-| POST | `/api/reconciliations/{id}/confirm` ou `/reject` | Décision humaine |
-| GET/POST | `/api/categories` | Catégories de l'organisation |
-| POST | `/api/ai/insights/generate` | Analyse IA : doublons, hausses, anomalies, abonnements redondants |
-| GET/PATCH | `/api/ai/insights` | Conseils enregistrés, statut `open` / `dismissed` / `done` |
-| GET | `/api/ai/usage` | Consommation du mois : appels, tokens, coût, quota du palier |
-| GET | `/health` | Healthcheck Coolify |
+| `ai_timeout` | 503 | `AI_UNAVAILABLE` |
+| `ai_invalid_json` | 503 | `AI_UNAVAILABLE` (réponse du modèle inexploitable) |
+| `ai_quota` | 429 | `AI_QUOTA_EXCEEDED` |
 
-## Erreurs
-
-Toutes les erreurs ont la même forme : `{"error": {"code", "message", "details"}}`.
-
-Erreurs simulables (O5) via l'en-tête `X-Simulate-Error`, sur l'import PDF et l'analyse IA :
-
-| Valeur | Code HTTP | Code | Propriétaire |
-|---|---|---|---|
-| `ai_timeout` | 503 | `AI_UNAVAILABLE` | A |
-| `ai_invalid_json` | 502 | `AI_INVALID_RESPONSE` | A |
-| `ai_quota` | 429 | `AI_QUOTA_EXCEEDED` | A |
-| (accès à une autre organisation) | 403/404 | — | C |
-
-Les erreurs simulées ne consomment pas le quota. Pour la démo, utilisez un PDF pas encore importé (sinon
-`DUPLICATE_FILE` répond avant l'IA).
+Un appel IA en échec (réel ou simulé) est journalisé mais **ne consomme pas le quota**.
 
 ## Mode IA
 
-- `AI_MODE=mock` : réponses simulées gratuites (fonctionne sur les PDF de démo). À utiliser en dev et en CI.
-- `AI_MODE=live` : appel OpenRouter avec `OPENROUTER_API_KEY` et `OPENROUTER_MODEL`. Le coût réel de chaque
-  appel est lu dans la réponse d'OpenRouter et enregistré dans `ai_usage`.
+- `AI_MODE=mock` : réponses simulées gratuites ; elles lisent réellement le texte des PDF de `samples/factures`
+  et de `frontend/public/demo/facture-demo.pdf`. À utiliser en dev et en CI.
+- `AI_MODE=live` : appel OpenRouter avec `OPENROUTER_API_KEY` et `OPENROUTER_MODEL`. Le coût réel est enregistré
+  (`ai_usage.cost_usd`) ; l'interface affiche le coût **indicatif** de l'offre, comme le frontend.
 
 Avec 1 € de crédit, n'activer `live` que sur la staging finale et la production.
 
@@ -87,19 +112,16 @@ Avec 1 € de crédit, n'activer `live` que sur la staging finale et la producti
 2. Ressource **Application** depuis le dépôt GitHub : build pack *Dockerfile*, base directory `/backend`,
    port `8000`, healthcheck `/health`.
 3. Variables d'environnement : celles de `.env.example`. `DATABASE_URL` = l'URL interne Postgres
-   (`postgres://…` est accepté tel quel) et `CORS_ORIGINS=["https://<domaine-du-frontend>"]`.
+   (`postgres://…` est accepté tel quel), `CORS_ORIGINS=["https://<domaine-du-frontend>"]`, et un vrai `DEMO_PASSWORD`.
 4. Au démarrage, le conteneur applique les migrations (`alembic upgrade head`) puis lance l'API.
 5. Une fois l'API en ligne, lancer le seed une fois depuis le terminal Coolify : `python -m scripts.seed_demo`.
+6. Frontend : build avec `VITE_API_MODE=http` et `VITE_API_BASE_URL=https://<domaine-api>/api/v1`.
 
 ## Contrat avec les autres membres
 
-- **C (auth / structure)** : `app/models/structure.py` et `app/seed.py` sont des versions minimales à reprendre.
-  `app/deps.py:get_context` lit l'en-tête temporaire `X-User-Id` : C le remplace par le JWT en gardant la
-  signature `RequestContext(user_id, organization_id, role, plan)`. Les quotas lisent `Organization.plan`.
-- **B (frontend)** : le contrat est l'OpenAPI (`/openapi.json`) ; générer le client TypeScript avec
-  `npx openapi-typescript http://localhost:8000/openapi.json -o src/api/schema.ts`. Les montants sont des
-  chaînes décimales (`"3000.00"`). Chaque objet produit par l'IA porte `ai_generated`, `ai_model` et, pour les
-  factures, `ai_confidence` et `ai_warnings` à afficher pendant la validation.
+- **Frontend (B)** : aucun changement nécessaire côté frontend ; passer `VITE_API_MODE=http`.
+- **Infrastructure / auth (C)** : `app/deps.py:get_current_user` lit un jeton de session opaque (stocké haché dans
+  `auth_sessions`). Il peut être remplacé (JWT, SSO…) tant qu'il renvoie un `User` actif : aucune route ne change.
 
 ## Tests
 
@@ -108,24 +130,27 @@ pytest -q                                                       # SQLite en mém
 TEST_DATABASE_URL=postgresql+psycopg://cashlens:cashlens@localhost:5432/cashlens_test pytest -q
 ```
 
-La CI GitHub (`.github/workflows/backend.yml`) lance ruff, la migration et les tests sur PostgreSQL.
+La CI GitHub (`.github/workflows/backend.yml`) lance ruff, la migration (aller-retour) et les tests sur PostgreSQL.
 
 ## Structure
 
 ```
 app/
-  core/        config, base de données, format d'erreur
-  models/      structure.py (C), finance.py (A), ai.py (A)
-  schemas/     contrat de l'API
-  routers/     invoices, transactions, reconciliations, categories, ai
+  core/        config, base de données, format d'erreur, horloge, mots de passe et jetons
+  models/      structure (organisation, utilisateurs, référentiels), finance, ai, privacy
+  schemas/     contrat JSON de l'API (camelCase)
+  routers/     auth, organization, categories, invoices, transactions (+ allocations),
+               reconciliations, planning (budgets, abonnements, échéances), ai, dashboard, privacy
   services/
-    ai/        client OpenRouter + mock, gateway (quota, simulation, journal), prompts, usage
-    extraction.py   PDF → IA → contrôles serveur
-    matching.py     rapprochement facture ↔ paiement
-    allocation.py   répartition 60/40 sans double dépense
-    insights.py     règles + IA pour les conseils
+    access.py       droits et visibilité (mêmes règles que le frontend)
+    finance.py      calcul unique : dépenses payé par / imputé à, budgets, échéances, suggestions
+    money.py        centimes, points de base, plus grand reste
+    extraction.py   PDF → IA → contrôles serveur → brouillon
+    insights.py     règles + IA pour les analyses
     importers/      CSV de transactions
+    ai/             client OpenRouter + mock, passerelle (quota, simulation, journal), prompts, usage
+  seed.py      jeu de démonstration (identique au frontend)
 alembic/       migrations
 samples/       factures PDF et relevé CSV fictifs
-tests/         règles, client OpenRouter, scénario API complet
+tests/         règles, client OpenRouter, scénarios API complets
 ```

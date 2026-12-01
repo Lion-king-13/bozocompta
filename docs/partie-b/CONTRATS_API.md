@@ -4,6 +4,11 @@
 > mode `http` (`src/services/*/http*Service.ts`). Ils sont une base de discussion avec la
 > partie A, pas une spécification figée. Toute modification se reporte ici ET dans les types
 > `src/domain/*` + les squelettes `http*Service.ts`.
+>
+> **Mise en œuvre (1er décembre 2026)** : le backend (`backend/`) implémente ce contrat tel quel, sous
+> `/api/v1`, avec le même jeu de démonstration que le mode mock. Précisions apportées par le backend
+> (fournisseur créé à l'import PDF, PDF servi par `GET /invoices/{id}/document`, inscription…) :
+> [`backend/README.md`](../../backend/README.md).
 
 ## 1. Conventions générales
 
