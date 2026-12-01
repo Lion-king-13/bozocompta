@@ -1,0 +1,28 @@
+# Développement local uniquement (en production, c'est Coolify qui gère PostgreSQL et l'API).
+# docker compose up --build  →  API sur http://localhost:8000/docs
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: cashlens
+      POSTGRES_PASSWORD: cashlens
+      POSTGRES_DB: cashlens
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cashlens"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://cashlens:cashlens@db:5432/cashlens
+    ports: ["8000:8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

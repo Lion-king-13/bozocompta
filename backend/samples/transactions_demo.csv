@@ -1,0 +1,13 @@
+date;amount;currency;merchant;description;card_last4;category
+2026-09-01;60.50;EUR;CLOUDBOX;Abonnement stockage en ligne;4821;Logiciels & abonnements
+2026-10-01;60.50;EUR;CLOUDBOX;Abonnement stockage en ligne;4821;Logiciels & abonnements
+2026-11-01;69.58;EUR;CLOUDBOX;Abonnement stockage en ligne;4821;Logiciels & abonnements
+2026-09-05;14.99;EUR;MEETNOW;Abonnement visio;4821;Logiciels & abonnements
+2026-10-05;14.99;EUR;MEETNOW;Abonnement visio;4821;Logiciels & abonnements
+2026-11-05;14.99;EUR;MEETNOW;Abonnement visio;4821;Logiciels & abonnements
+2026-09-12;12.00;EUR;TALKSPACE;Visio réunions équipe;4821;Logiciels & abonnements
+2026-10-12;12.00;EUR;TALKSPACE;Visio réunions équipe;4821;Logiciels & abonnements
+2026-11-12;12.00;EUR;TALKSPACE;Visio réunions équipe;4821;Logiciels & abonnements
+2026-11-05;3000.00;EUR;TECHNOVA SRL;Matériel informatique;4821;Matériel informatique
+2026-11-14;121.00;EUR;HOTEL LUMIERE LYON;Déplacement client Lyon;7310;Déplacements
+2026-11-18;42.30;EUR;PAPETERIE CENTRALE;Fournitures;4821;Fournitures de bureau
